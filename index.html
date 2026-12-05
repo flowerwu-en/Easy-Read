@@ -1,1 +1,761 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script>
+(function(){function show(t){var d=document.getElementById('boot-err');if(!d){d=document.createElement('div');d.id='boot-err';d.style.cssText='position:fixed;left:0;right:0;top:0;z-index:99999;background:#FEF2F2;color:#991B1B;padding:12px 16px;font:14px/1.6 -apple-system,sans-serif;border-bottom:2px solid #DC2626;white-space:pre-wrap;word-break:break-word';(document.body||document.documentElement).appendChild(d)}d.textContent='⚠ 易讀發生錯誤（不再白屏，請把下面這段文字貼給我）：\n'+t+'\n\n可嘗試：重新整理、清除瀏覽器快取；確認網路沒有擋 cdnjs.cloudflare.com / cdn.jsdelivr.net / cdn.tailwindcss.com；Netlify 請關閉 Asset optimization（Bundle/Minify JS）。'}
+window.__showErr=show;
+window.addEventListener('error',function(e){var t=e.target;if(t&&t!==window&&(t.src||t.href)){show('無法載入外部資源：'+(t.src||t.href));return}show((e.message||'未知錯誤')+(e.lineno?'\n(第 '+e.lineno+' 行，第 '+e.colno+' 欄)':''));},true);
+window.addEventListener('unhandledrejection',function(e){var r=e.reason;show('未處理的非同步錯誤：'+((r&&(r.message||r.code))||String(r)))});
+setTimeout(function(){if(document.getElementById('boot'))show('頁面 8 秒內沒有載入完成。多半是程式庫沒載入：React='+typeof React+'，ReactDOM='+typeof ReactDOM+'，htm='+typeof htm)},8000)})();
+</script>
+<title>易讀 EasyRead｜雙語簡報對照與考前重點</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body,#root{height:100%}body{margin:0;background:#F6F3EC;font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;color:#1F2A37}
+.hl{background:#FFF1A8;box-shadow:0 0 0 3px #FFF1A8;border-radius:4px}
+</style>
+</head>
+<body>
+<div id="root"><div id="boot" style="padding:24px;font:15px/1.8 -apple-system,sans-serif;color:#1F3A5F">📖 易讀載入中…<br><small style="color:#6B7280">若超過 8 秒仍沒有畫面，這裡會自動顯示原因。</small></div></div>
+<script>
+const {useState,useRef,useEffect}=React;
+const html=htm.bind(React.createElement);
+const NAVY='#1F3A5F',SAGE='#7C9A8A';
 
+const POINT_PACKS=[
+  {id:'pack_350',name:'輕量補給包',points:350,price:79,desc:'適合考前加購，可翻約 70～116 頁或多次測驗／重點匯出'},
+  {id:'pack_1000',name:'超值大容量包',points:1000,price:249,desc:'不想升級 Pro 也能暢用 Pro 測驗、重點匯出與大量翻譯'}
+];
+
+/* ─────────────── 前端設定區（只需填這三項；絕不放 SERVICE_ROLE_KEY） ─────────────── */
+const WORKER_URL='https://odd-leaf-9415.lorawu0323.workers.dev';
+const CFG={
+  mode:'worker',
+  key:'',
+  model:'gemini-flash-lite-latest',
+  supabaseUrl:'https://nsvsbptqntsttmubnknh.supabase.co',
+  supabaseAnonKey:'sb_publishable_MHXByKzoW5KAz5Yi3vLLVQ_RrdNGPGs'
+};
+const ADMIN_EMAILS=['lorawu0323@gmail.com'];
+const isAdminEmail=em=>Boolean(em&&ADMIN_EMAILS.includes(String(em).trim().toLowerCase()));
+/* ──────────────────────────────────────────────────────────────────────────── */
+
+const sb=(window.supabase&&CFG.supabaseUrl&&CFG.supabaseAnonKey)
+  ?window.supabase.createClient(CFG.supabaseUrl,CFG.supabaseAnonKey,{
+    auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,storage:window.localStorage}
+  })
+  :null;
+
+const AUTH={
+  session:null,
+  user:null,
+  usage:null,
+  plans:[],
+  canFolders:false,
+  ready:false,
+  listeners:new Set(),
+  notify(){this.listeners.forEach(fn=>{try{fn(this.snapshot())}catch(_){}})},
+  snapshot(){return{session:this.session,user:this.user,usage:this.usage,plans:this.plans,canFolders:this.canFolders,ready:this.ready}},
+  subscribe(fn){this.listeners.add(fn);return()=>this.listeners.delete(fn)},
+  async token(){
+    if(!sb)return '';
+    if(this.session&&this.session.access_token){
+      const exp=(this.session.expires_at||0)*1000;
+      if(!exp||exp-Date.now()>30000)return this.session.access_token;
+    }
+    const {data}=await sb.auth.getSession();
+    this.session=data&&data.session||null;
+    this.user=this.session&&this.session.user||null;
+    return this.session&&this.session.access_token||'';
+  },
+  async refreshUsage(){
+    if(!sb||!this.user){this.usage=null;this.canFolders=false;this.notify();return null}
+    try{
+      const tok=await this.token();
+      if(!tok)return null;
+      const r=await fetch(WORKER_URL.replace(/\/$/,'')+'/usage',{headers:{Authorization:'Bearer '+tok}});
+      if(r.ok){
+        this.usage=await r.json();
+        try{
+          const {data:cf}=await sb.rpc('can_use_folders');
+          this.canFolders=Boolean(cf)||(this.usage&&this.usage.plan==='pro');
+        }catch(_){
+          this.canFolders=Boolean(this.usage&&this.usage.plan==='pro');
+        }
+        this.notify();
+        return this.usage;
+      }
+    }catch(_){}
+    return this.usage;
+  },
+  async loadPlans(){
+    if(!sb)return [];
+    try{
+      const {data}=await sb.from('plans').select('*').order('price_early',{ascending:true});
+      if(Array.isArray(data)&&data.length){this.plans=data;this.notify()}
+      return this.plans;
+    }catch(_){return this.plans}
+  },
+  async init(){
+    if(!sb){this.ready=true;this.notify();return}
+    await this.loadPlans();
+    try{
+      const {data}=await sb.auth.getSession();
+      this.session=data&&data.session||null;
+      this.user=this.session&&this.session.user||null;
+      if(this.user)await this.refreshUsage();
+    }catch(_){}
+    this.ready=true;
+    this.notify();
+    sb.auth.onAuthStateChange(async(ev,sess)=>{
+      if(ev==='SIGNED_OUT'){
+        this.session=null;
+        this.user=null;
+        this.usage=null;
+        this.canFolders=false;
+        this.ready=true;
+        this.notify();
+        return;
+      }
+      if(sess){
+        this.session=sess;
+        this.user=sess.user||null;
+        if(this.user)await this.refreshUsage();
+      }else if(!this.session){
+        const {data}=await sb.auth.getSession();
+        this.session=data&&data.session||null;
+        this.user=this.session&&this.session.user||null;
+      }
+      this.ready=true;
+      this.notify();
+    });
+  }
+};
+
+let SLIDES=[
+{t:['Supply and Demand','供給與需求'],b:[['Demand falls as price rises (law of demand).','價格上升時，需求量會下降（需求法則）。'],['Supply rises as price rises (law of supply).','價格上升時，供給量會增加（供給法則）。'],['Equilibrium is where the two curves meet.','兩條曲線的交會點就是均衡。']],
+ terms:[['Equilibrium','均衡','供給量等於需求量時的價格與數量。'],['Law of Demand','需求法則','其他條件不變，價格越高，買得越少。']],
+ pts:['價格是供需雙方溝通的訊號。','均衡 = 市場沒有短缺也沒有過剩。','考試常考：曲線「移動」與「沿著曲線移動」的差別。'],
+ q:{q:'當價格高於均衡價格時，市場會出現什麼情況？',o:['短缺','過剩','剛好均衡'],a:1,e:'價格過高 → 供給量 > 需求量 → 過剩，價格會往下調整。'}},
+{t:['Elasticity','彈性'],b:[['Elasticity measures sensitivity to price changes.','彈性衡量數量對價格變動的敏感程度。'],['Elastic goods: luxuries with many substitutes.','有彈性的商品：替代品多的奢侈品。'],['Inelastic goods: necessities such as medicine.','缺乏彈性的商品：如藥品等必需品。']],
+ terms:[['Price Elasticity','價格彈性','需求量變動百分比 ÷ 價格變動百分比。'],['Substitute','替代品','可以互相取代的商品，替代品越多彈性越大。']],
+ pts:['彈性 > 1：價格一漲，買的人明顯變少。','必需品通常缺乏彈性。','廠商定價策略的核心概念。'],
+ q:{q:'下列何者最可能「缺乏彈性」？',o:['名牌手錶','胰島素','巧克力口味冰淇淋'],a:1,e:'必需品且無替代品，價格上漲時需求量幾乎不變。'}},
+{t:['Market Failure','市場失靈'],b:[['Externalities are costs borne by third parties.','外部性是由第三方承擔的成本或利益。'],['Public goods are non-excludable and non-rival.','公共財具有非排他性與非競爭性。'],['Governments may intervene with taxes or subsidies.','政府可透過課稅或補貼介入。']],
+ terms:[['Externality','外部性','交易對無關第三方造成的影響。'],['Public Good','公共財','人人可用且不會因使用而減少，如路燈。']],
+ pts:['市場自己搞不定時，才需要政府。','污染 = 負外部性；教育 = 正外部性。','申論題常要求舉例並說明政策工具。'],
+ q:{q:'工廠排放廢氣影響附近居民，屬於哪一種情形？',o:['正外部性','負外部性','公共財'],a:1,e:'第三方承擔了未被計入價格的成本，即負外部性。'}}];
+const DEMO=SLIDES.slice();
+let DOC_SUMMARY={done:false,overview:'',points:[],sections:[],quiz:null};
+let MULTI_QUIZ={mode:'',title:'',questions:[]};
+const PB=['bg-[#E8EFEA] text-[#1F3A5F] border border-[#CFDCD3]','bg-amber-100 text-amber-800 border border-amber-300','bg-[#1F3A5F] text-white'];
+const PDFJS='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const loadPdf=()=>window.pdfjsLib?Promise.resolve(window.pdfjsLib):new Promise((ok,no)=>{const s=document.createElement('script');s.src=PDFJS+'pdf.min.js';s.onload=()=>window.pdfjsLib?ok(window.pdfjsLib):no();s.onerror=()=>no();document.head.appendChild(s)});
+const renderCells=async(pg,grid)=>{
+ const v0=pg.getViewport({scale:1}),g=grid==='auto'?(v0.width<v0.height?[2,3]:[2,2]):grid,vp=pg.getViewport({scale:g?Math.min(3.2,1.3*Math.max(...g)):1.3}),cv=document.createElement('canvas');cv.width=vp.width;cv.height=vp.height;
+ const cx=cv.getContext('2d',{willReadFrequently:true});cx.fillStyle='#fff';cx.fillRect(0,0,cv.width,cv.height);
+ await pg.render({canvasContext:cx,viewport:vp}).promise;
+ if(!g)return [{img:cv.toDataURL('image/jpeg',0.8),ar:cv.width/cv.height}];
+ const [gc,gr]=g,cw=Math.floor(cv.width/gc),ch=Math.floor(cv.height/gr),res=[];
+ for(let r=0;r<gr;r++)for(let c=0;c<gc;c++){
+  const d=cx.getImageData(c*cw,r*ch,cw,ch).data;let ink=0;for(let i=0;i<d.length;i+=16)if(d[i]<235||d[i+1]<235||d[i+2]<235)ink++;
+  if(ink/(d.length/16)<0.01)continue;
+  const o=document.createElement('canvas');o.width=cw;o.height=ch;o.getContext('2d').drawImage(cv,c*cw,r*ch,cw,ch,0,0,cw,ch);
+  res.push({img:o.toDataURL('image/jpeg',0.85),ar:cw/ch})}
+ return res};
+const pushCells=(out,cells,p,total,base,fullText)=>{
+ if(cells===null){out.push(base);return}
+ cells.forEach((c,k)=>{const n=out.length+1,useTxt=cells.length===1&&fullText&&fullText.length>=25;out.push(Object.assign({},base,{img:c.img,ar:c.ar,paste:useTxt?fullText:'',t:cells.length>1?['Slide '+n,'第 '+n+' 張']:base.t,sum:''}))})};
+const LIM=[[25,15],[80,30],[200,80]];
+const loadZip=()=>window.JSZip?Promise.resolve(window.JSZip):new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';s.onload=()=>window.JSZip?ok(window.JSZip):no();s.onerror=()=>no();document.head.appendChild(s)});
+const enrich=(s,i)=>{s.zb=[];s.sum='';s.st='';s.err='';s.pts=['AI 正在整理本頁重點…'];s.terms=[];s.q={q:'模擬考題產生中…',o:['—','—'],a:0,e:''};return;};
+const resetDocSummary=()=>{DOC_SUMMARY={done:false,overview:'',points:[],sections:[],quiz:null};MULTI_QUIZ={mode:'',title:'',questions:[]};return DOC_SUMMARY};
+const textSlide=(n,ss)=>({t:['Slide '+n,'第 '+n+' 張'],b:ss.length?ss.map(s=>[s,'']):[['(No text on this slide.)','']],terms:[],pts:[],q:null,sum:ss.length?'單元摘要：'+ss[0].slice(0,70)+(ss[0].length>70?'…':''):'這一張沒有文字內容。'});
+const imgFiles=new Map();
+const d2b=u=>{const [h,b]=u.split(','),m=/:(.*?);/.exec(h)[1],a=atob(b),n=new Uint8Array(a.length);for(let k=0;k<a.length;k++)n[k]=a.charCodeAt(k);return new Blob([n],{type:m})};
+/*ENGINE-START*/
+const TSYS='你是大學講義專業翻譯員。將投影片內容完整、精準翻成繁體中文（台灣用語），不省略也不過度摘要。規則：1.保留原有條列結構；2.專有名詞首次出現寫「中文（English）」，之後寫中文；3.數字、單位、公式與符號（如 H₂O、Na⁺、10⁻³）用 Unicode 原樣保留，不用 LaTeX；4.若是圖片，完整辨識圖中標題、內文與圖表文字後翻譯，看不清寫「（無法辨識）」；5.略過頁碼與版權雜訊。只輸出純 JSON，不要 markdown 標記：{"slides":[{"n":1,"title":"中文標題","bullets":["譯文1","譯文2"]}]}';
+const STUDY='根據以下投影片譯文，用繁體中文產生學習輔助。化學式、科學記號與數字（如 H₂O、Na⁺、10⁻³、1.5×10⁶）請用 Unicode 字元原樣輸出，不要使用 LaTeX 或反斜線，字串中的換行請寫成 \\n。只回傳 JSON：{"points":["3 條白話文重點"],"terms":[{"en":"","zh":"","def":"簡短定義"}],"quiz":{"q":"","options":["","",""],"answer":0,"explain":""}}。專有名詞最多 4 個，必須出自譯文。';
+const DOC_STUDY='你是大學考前重點整理助教。根據整份講義各頁內容，用繁體中文（台灣用語）統整「整份講義」的核心主旨、全篇必考重點、章節脈絡與 1 題跨章節綜合測驗。化學式、科學記號與數字請用 Unicode 字元原樣輸出，不要使用 LaTeX。只輸出純 JSON，不要 markdown 標記：{"overview":"一句到兩句說明整份講義的核心主旨","points":["整份最重要的白話文重點（約 4～6 點）"],"sections":[{"title":"章節或主題名稱","summary":"這部分講什麼與考前提醒"}],"quiz":{"q":"跨章節綜合測驗題目","options":["選項A","選項B","選項C"],"answer":0,"explain":"解析說明"}}。';
+const b2d=b=>new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result);f.onerror=no;f.readAsDataURL(b)});
+const shrink=async b=>{try{const bm=await createImageBitmap(b),k=Math.min(1,1024/Math.max(bm.width,bm.height)),c=document.createElement('canvas');c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);const cx=c.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,c.width,c.height);cx.drawImage(bm,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.72)}catch(e){return b2d(b)}};
+const withRetry=async(f,ms=2000,cb,cool,mx)=>{let tc=0;const maxTry=mx==null?2:mx;for(let t=0;;t++){try{return await f()}catch(e){const c=e&&e.code;if(c==='aborted')throw e;
+ if((c==='rate_limited'||c==='overloaded')&&cool&&tc<cool.n){tc++;if(cb)cb(tc,true);await new Promise(r=>setTimeout(r,cool.ms*(c==='overloaded'?1.2:1)));if(cool.alive&&!cool.alive())throw{code:'aborted'};t--;continue}
+ if(!['not_granted','no_ai','no_img','declined','bad_key','model_404','no_backend','login_required','invalid_token','email_not_confirmed','quota_exceeded','points_exceeded','file_too_large'].includes(c)&&t<maxTry){if(cb)cb(t+1);await new Promise(r=>setTimeout(r,ms*(t+1)));continue}
+ throw e}}};
+const errMsg=e=>{try{console.warn('[EasyRead AI]',e)}catch(_){}
+ const c=e&&e.code;
+ if(c==='login_required'||c==='invalid_token')return '請先登入帳號後再使用翻譯與 AI 功能。';
+ if(c==='email_not_confirmed')return '請先到信箱點擊驗證連結，完成 Email 驗證後再使用。';
+ if(c==='quota_exceeded'||c==='points_exceeded'||c==='file_too_large')return (e&&e.message)||'目前方案額度或點數不足，請購買點數包或升級方案。';
+ if(c==='overloaded')return '目前翻譯尖峰，系統正在自動排隊或重試，請稍候再點「生成中文譯文」，或按「貼上本頁原文」更快完成。';
+ if(c==='rate_limited')return '目前請求較頻繁，系統已放慢節奏排隊中，稍候幾秒再試即可。';
+ if(c==='net_blocked'||e instanceof TypeError)return '目前網路連線不穩，請確認網路後再點擊「生成中文譯文」或「重試失敗的頁面」。';
+ if(c==='not_granted')return '尚未授權使用 AI，請點擊「生成中文譯文」重新授權。';
+ if(c==='no_img')return '這張圖片目前無法直接辨識，建議點「貼上本頁原文」即可立即翻譯。';
+ if(c==='no_backend'||c==='server'||c==='model_404'||c==='bad_key')return (e&&e.message)||('翻譯服務異常（代碼：'+(e&&e.status||c)+'），請稍後再試一次。');
+ return '這一頁暫時沒有順利取得譯文，請稍候再按「生成中文譯文」，或使用「貼上本頁原文」。';};
+const hasAI=()=>typeof window!=='undefined'&&window.claude&&window.claude.use;
+const ENGOPT={auto:true,conc:2,batch:1,gap:600,coolWait:2500,coolRetries:2,breaker:0,coolMs:3000,retries:2,imgBatch:1,retryMs:1200};
+const applyCfg=()=>Object.assign(ENGOPT,{conc:2,batch:1,gap:600,coolWait:2500,coolRetries:2,breaker:0,coolMs:3000,retries:2,imgBatch:1,retryMs:1200});
+applyCfg();
+const fixEsc=x=>{let o='',ins=false;
+ for(let i=0;i<x.length;i++){const c=x[i];
+  if(!ins){if(c==='"'){ins=true;o+=c}else if(c===','){let j=i+1;while(j<x.length&&/\s/.test(x[j]))j++;if(x[j]!=='}'&&x[j]!==']')o+=c}else o+=c;continue}
+  if(c==='\\'){const w=/^[A-Za-z]+/.exec(x.slice(i+1,i+40)),n=x[i+1];
+   if(n!==undefined&&'"\\/'.indexOf(n)>=0){o+=c+n;i++}
+   else if(n==='u'&&/^[0-9a-fA-F]{4}$/.test(x.substr(i+2,4))){o+=x.substr(i,6);i+=5}
+   else if(n!==undefined&&'bfnrt'.indexOf(n)>=0&&!(w&&w[0].length>=2)){o+=c+n;i++}
+   else o+='\\\\';
+   continue}
+  if(c==='"'){let j=i+1;while(j<x.length&&/\s/.test(x[j]))j++;const nx=x[j];if(nx===undefined||nx===','||nx==='}'||nx===']'||nx===':'){ins=false;o+=c}else o+='\\"';continue}
+  const k=c.charCodeAt(0);if(k<32)o+=c==='\n'?'\\n':c==='\t'?'\\t':c==='\r'?'\\r':'\\u'+('000'+k.toString(16)).slice(-4);else o+=c}
+ return o};
+const closeJson=x=>{const st=[];let ins=false,esc=false;
+ for(const c of x){if(ins){if(esc)esc=false;else if(c==='\\')esc=true;else if(c==='"')ins=false;continue}if(c==='"')ins=true;else if(c==='{'||c==='[')st.push(c);else if(c==='}'||c===']')st.pop()}
+ const cl=st.reverse().map(c=>c==='{'?'}':']').join('');let y=x+(ins?'"':'');
+ return [y.replace(/,\s*$/,'')+cl,y.replace(/,?\s*"[^"]*"\s*:?\s*$/,'').replace(/,\s*$/,'')+cl]};
+const parseLoose=t=>{let s=String(t==null?'':t).trim().replace(/^```[a-zA-Z]*\s*/,'').replace(/\s*```$/,'');
+ const a=s.search(/[\[{]/);if(a<0)return{__raw:s};
+ const st=s.slice(a),b=Math.max(st.lastIndexOf('}'),st.lastIndexOf(']')),cs=[b>0?st.slice(0,b+1):st,st];
+ for(const c0 of cs){try{return JSON.parse(c0)}catch(e){}
+  const f=fixEsc(c0);try{return JSON.parse(f)}catch(e){}
+  for(const y of closeJson(f)){try{return JSON.parse(y)}catch(e){}}}
+ return{__raw:s}};
+const toStrs=v=>Array.isArray(v)?v.map(x=>typeof x==='string'?x:(x&&typeof x==='object'?Object.values(x).filter(y=>typeof y==='string').join(' '):String(x))).map(x=>x.trim()).filter(Boolean):(typeof v==='string'?v.split(/\n+/).map(x=>x.trim()).filter(Boolean):[]);
+const toSlides=(out,items)=>{const m={};
+ let a=Array.isArray(out)?out:(out&&(out.slides||out.translations||out.pages))||(out&&out.bullets?[out]:[]);
+ if(!Array.isArray(a))a=[];
+ a.forEach((o,k)=>{if(o&&typeof o==='object'){const n=+(o.n||o.index||k+1);m[n]={title:String(o.title||''),bullets:toStrs(o.bullets||o.translation||o.zh||o.text)}}});
+ return items.map((_,k)=>m[k+1]&&(m[k+1].bullets.length||m[k+1].title)?m[k+1]:undefined)};
+const normStudy=o=>{if(o&&o.__raw){const L=String(o.__raw).replace(/[{}\[\]"]/g,' ').split(/\n+/).map(x=>x.replace(/^[\s\-*•\d.、)]+/,'').trim()).filter(x=>x.length>1);return{points:L.slice(0,3),terms:[],quiz:null}}
+ o=o||{};return{points:toStrs(o.points),terms:(Array.isArray(o.terms)?o.terms:[]).filter(t=>t&&typeof t==='object'),quiz:o.quiz&&typeof o.quiz==='object'?o.quiz:null}};
+const normDocSummary=o=>{
+ if(o&&o.__raw){
+  const lines=String(o.__raw).replace(/[{}\[\]"]/g,' ').split(/\n+/).map(x=>x.replace(/^[\s\-*•\d.、)]+/,'').trim()).filter(x=>x.length>1);
+  return{overview:lines[0]||'',points:lines.slice(1,7),sections:[],quiz:null};
+ }
+ o=o||{};
+ const sections=(Array.isArray(o.sections)?o.sections:[]).map(sec=>{
+  if(!sec||typeof sec!=='object')return null;
+  const title=String(sec.title||sec.heading||'').trim();
+  const summary=String(sec.summary||sec.desc||sec.text||'').trim();
+  if(!title&&!summary)return null;
+  return{title:title||'重點章節',summary};
+ }).filter(Boolean);
+ const q=o.quiz&&typeof o.quiz==='object'?o.quiz:null;
+ const opts=q&&Array.isArray(q.options)?q.options.map(String).filter(Boolean):[];
+ const quiz=(q&&q.q&&opts.length>1)?{q:String(q.q),o:opts,a:Math.min(opts.length-1,Math.max(0,Number(q.answer)||0)),e:String(q.explain||'')}:null;
+ return{overview:String(o.overview||o.summary||'').trim(),points:toStrs(o.points||o.highlights),sections,quiz};
+};
+const CJK=/[㐀-鿿豈-﫿]/;
+const isNoise=t=>/©|\(c\)\s*\d{4}|copyright\s*(?:©|\(c\)|\d{4})|all rights reserved|cengage|may not be (?:copied|scanned|duplicated|reproduced)|due to electronic rights|保留所有權利|版權所有/i.test(t)||/^\s*(?:page|p\.|頁|第)?\s*\d{1,4}\s*(?:\/\s*\d{1,4}|頁)?\s*$/i.test(t);
+const stripEn=t=>{let x=String(t);
+ const m=/(?:^|[\s\/|｜])([A-Za-z][A-Za-z0-9'’\-]*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-,.;:%]*){3,}[.!?]?)\s*$/.exec(x);
+ if(m&&CJK.test(x.slice(0,m.index)))x=x.slice(0,m.index);
+ x=x.replace(/^\s*[A-Za-z][A-Za-z0-9'’\-]*(?:\s+[A-Za-z0-9][A-Za-z0-9'’\-,.;:%]*){3,}[.!?]?\s*(?:[\/|｜]\s*)?(?=[㐀-鿿])/,'');
+ return x.replace(/[\s\/|｜]+$/,'').trim()};
+const cleanZh=list=>{const out=[];(Array.isArray(list)?list:[]).forEach(raw=>{String(raw==null?'':raw).split(/\n+/).forEach(l=>{
+ let t=l.replace(/^[\s\-*•●]+/,'').trim();if(!t||isNoise(t))return;
+ if(CJK.test(t))t=stripEn(t);else if((t.match(/[A-Za-z]{2,}/g)||[]).length>=3)return;
+ if(t&&!isNoise(t))out.push(t)})});return out};
+const cleanTitle=t=>{t=String(t||'').trim();if(!t||isNoise(t)||!CJK.test(t))return '';return stripEn(t)};
+
+const applyQuotaHeaders=(res)=>{
+  if(!res||!res.headers)return;
+  if(!AUTH.usage)AUTH.usage={plan:'free',plan_name:'免費體驗版',period:'lifetime',used:0,limit:15,remaining:15,extra_points:0};
+  const rem=res.headers.get('x-quota-remaining');
+  const lim=res.headers.get('x-quota-limit');
+  const pln=res.headers.get('x-quota-plan');
+  const rst=res.headers.get('x-quota-resets-at');
+  const pts=res.headers.get('x-extra-points');
+  let changed=false;
+  if(rem!==null&&rem!==''&&!Number.isNaN(Number(rem))){AUTH.usage.remaining=Math.max(0,Number(rem));changed=true}
+  if(lim!==null&&lim!==''&&!Number.isNaN(Number(lim))){AUTH.usage.limit=Number(lim);if(rem!==null)AUTH.usage.used=Math.max(0,Number(lim)-AUTH.usage.remaining);changed=true}
+  if(pts!==null&&pts!==''&&!Number.isNaN(Number(pts))){AUTH.usage.extra_points=Math.max(0,Number(pts));changed=true}
+  if(pln){AUTH.usage.plan=pln;changed=true}
+  if(rst){AUTH.usage.resets_at=rst;changed=true}
+  if(changed)AUTH.notify();
+};
+
+const extractWorkerJson=async r=>{
+ applyQuotaHeaders(r);
+ const raw=await r.text();
+ let errObj=null;
+ try{const tmp=JSON.parse(raw);if(tmp&&tmp.error)errObj=tmp.error}catch(_){}
+ if(r.status===401)throw{code:(errObj&&errObj.code)||'invalid_token',status:401,message:(errObj&&errObj.message)||'請先登入後再使用。'};
+ if(r.status===403)throw{code:(errObj&&errObj.code)||'email_not_confirmed',status:403,message:(errObj&&errObj.message)||'請先完成信箱驗證。'};
+ if(r.status===402)throw{code:(errObj&&errObj.code)||'quota_exceeded',status:402,message:(errObj&&errObj.message)||'額度或點數不足，請購買點數包或升級方案。',detail:errObj};
+ if(r.status===413)throw{code:(errObj&&errObj.code)||'file_too_large',status:413,message:(errObj&&errObj.message)||'超過單檔限制。',detail:errObj};
+ if(r.status===429)throw{code:'rate_limited',status:429,message:raw};
+ if(r.status===503)throw{code:'overloaded',status:503,message:raw};
+ if(!r.ok)throw{code:r.status===404?'no_backend':'server',status:r.status,message:(errObj&&errObj.message)||raw};
+ let j;try{j=JSON.parse(raw)}catch(_){return parseLoose(raw)}
+ if(j&&Array.isArray(j.candidates)){
+  const txt=(((j.candidates[0]||{}).content||{}).parts||[]).map(p=>p.text||'').join('');
+  return parseLoose(txt);
+ }
+ return j;
+};
+
+const callWorker=async(mode,prompt,image='',extra={})=>{
+ const tok=await AUTH.token();
+ if(!tok)throw{code:'login_required',status:401,message:'請先登入帳號後再使用。'};
+ let r;
+ try{
+  r=await fetch(WORKER_URL,{
+   method:'POST',
+   headers:{'Content-Type':'application/json','Authorization':'Bearer '+tok},
+   body:JSON.stringify(Object.assign({mode,prompt,image,model:CFG.model||'gemini-flash-lite-latest'},extra))
+  });
+ }catch(e){throw{code:'net_blocked',message:String(e&&e.message||'')}}
+ return extractWorkerJson(r);
+};
+
+const translateBatch=async(items,extra={})=>{
+ const imgs=[];
+ const parts=items.map((it,k)=>{
+  const h='【第 '+(k+1)+' 張】';
+  if(it.text)return h+'\n'+it.text;
+  imgs.push(it.blob);
+  return h+'（圖片 '+imgs.length+'）';
+ });
+ const imgData=imgs.length?await shrink(imgs[0]):'';
+ const fileMb=imgData?Math.round((imgData.length*0.75)/(1024*1024)*100)/100:0;
+ const out=await callWorker('translate',TSYS+'\n\n'+parts.join('\n\n'),imgData,Object.assign({pages:items.length,file_mb:fileMb},extra));
+ return toSlides(out,items);
+};
+const translateAll=async(items,extra={})=>{
+ const res=await translateBatch(items,extra);
+ if(items.length>1&&res.some(x=>!x)){
+  for(let k=0;k<items.length;k++){
+   if(!res[k]){
+    try{res[k]=(await translateBatch([items[k]],extra))[0]}
+    catch(e){if(e&&['rate_limited','overloaded','bad_key','model_404','not_granted','no_ai','net_blocked','no_backend','login_required','invalid_token','email_not_confirmed','quota_exceeded','points_exceeded','file_too_large'].includes(e.code))break}
+   }
+  }
+ }
+ return res;
+};
+const studyJson=async text=>normStudy(await callWorker('study',STUDY+'\n\n'+text,''));
+const buildDeckCorpus=()=>SLIDES.map((s,i)=>{
+ const zh=cleanZh(s.up?(s.zb||[]):(s.b||[]).map(x=>x[1]).filter(Boolean));
+ const en=s.paste||(!s.img?(s.b||[]).map(x=>x[0]).filter(t=>t&&t[0]!=='(').join(' / '):'');
+ return '【第 '+(i+1)+' 頁】'+(s.t?s.t[1]+' / '+s.t[0]:'')+'\n'+(zh.length?'重點：'+zh.join('；'):(en?'原文：'+en:'（圖片頁）'));
+}).join('\n\n').slice(0,18000);
+const docSummaryJson=async(mode='export_summary')=>normDocSummary(await callWorker(mode,DOC_STUDY+'\n\n'+buildDeckCorpus(),''));
+const multiQuizJson=async(count=10,mode='quiz_short')=>{
+ const out=await callWorker(mode,'你是大學出題助教。請依講義出 '+count+' 題單選題（4選項）。只輸出純 JSON：{"questions":[{"q":"","options":["","","",""],"answer":0,"explain":""}]}\n\n'+buildDeckCorpus(),'');
+ return (Array.isArray(out&&out.questions)?out.questions:[]).filter(x=>x&&x.q&&Array.isArray(x.options)&&x.options.length>=2).map(x=>({q:String(x.q),o:x.options.map(String),a:Math.min(x.options.length-1,Math.max(0,Number(x.answer)||0)),e:String(x.explain||'')}));
+};
+function makeEngine(get,notify,o={}){
+ const r={n:0,gen:0,stop:false,pri:[],cur:0},MAXN=o.conc||1,BS=o.batch||2;
+ const blobOf=s=>s.img?(String(s.img).startsWith('data:')?d2b(s.img):imgFiles.get(s.img)):null;
+ const textOf=s=>s.paste||(!s.img?(s.b||[]).map(x=>x[0]).filter(t=>t&&t[0]!=='(').join('\n'):'');
+ const isImg=i=>{const s=get()[i];return !!(s&&s.img&&!s.paste)};
+ const cap=l=>l.some(isImg)&&o.imgBatch?o.imgBatch:BS;
+ const go=async(idx,auto)=>{const g=r.gen,S=get(),rows=[];
+  idx.forEach(i=>{const s=S[i],it={text:textOf(s),blob:blobOf(s)};if(it.text||it.blob){s.st='busy';s.err='';s.cool=false;s.cd=false;s.rt=0;rows.push({s,it,img:s.img})}else{s.st='err';s.err='這一張沒有可翻譯的內容，請用「貼上本頁原文」。'}});
+  if(!rows.length){notify();return}
+  r.n++;notify();
+  try{const res=await withRetry(()=>translateAll(rows.map(x=>x.it)),o.retryMs,(n,c)=>{if(g!==r.gen)throw{code:'aborted'};rows.forEach(x=>{x.s.rt=n;x.s.cd=!!c});notify()},o.coolRetries?{n:o.coolRetries,ms:o.coolWait||10000,alive:()=>g===r.gen}:null,o.retries);
+   if(g!==r.gen)return;
+   r.slow=false;r.cdn=0;rows.forEach((x,k)=>{const q=res[k],s=x.s;if(s.img!==x.img)return;if(q&&Array.isArray(q.bullets)&&(q.bullets.length||q.title)){s.zb=cleanZh(q.bullets.map(String));s.sum=s.zb.length?'':'（此頁沒有需要翻譯的內容：只有頁碼、版權宣告或圖片）';const tt=cleanTitle(q.title);if(tt)s.t=[s.t[0],tt];s.st='done'}else{s.st='err';s.err='這一張沒有取得譯文，請按重試。'}})
+  }catch(e){if(g!==r.gen)return;const m=errMsg(e);rows.forEach(x=>{if(x.s.img!==x.img)return;x.s.st='err';x.s.err=m;x.s.cool=!!(e&&(e.code==='rate_limited'||e.code==='overloaded'))});if(e&&(e.code==='rate_limited'||e.code==='overloaded')){r.coolUntil=Date.now()+(o.coolMs||6000);r.slow=true;r.cdn=(r.cdn||0)+1;if(o.breaker&&r.cdn>=o.breaker){r.slow=true;r.cdn=1}}
+   if(e&&(e.code==='not_granted'||e.code==='no_ai'||e.code==='bad_key'||e.code==='net_blocked'||e.code==='model_404'||e.code==='no_backend'||e.code==='login_required'||e.code==='invalid_token'||e.code==='email_not_confirmed'||e.code==='quota_exceeded'||e.code==='points_exceeded'||e.code==='file_too_large')){r.stop=true;S.forEach(s=>{if(s.up&&s.st===''){s.st='err';s.err=m}});r.pri=[]}
+   if(e&&(e.code==='quota_exceeded'||e.code==='points_exceeded')&&typeof o.onQuota==='function')o.onQuota(m)}
+  finally{r.n--;if(auto&&o.gap)r.nextAt=Date.now()+(r.slow?o.gap*2.5:o.gap);notify();setTimeout(pump,0)}};
+ const pump=()=>{while(!r.stop&&r.n<MAXN){let idx,man=0;
+   if(r.pri.length){idx=r.pri.shift();man=1}
+   else{if(!o.auto)break;const w=(r.nextAt||0)-Date.now();if(w>0){clearTimeout(r.tm);r.tm=setTimeout(pump,w+20);break}
+    const p=[];get().forEach((s,i)=>{if(s.up&&s.st==='')p.push(i)});if(!p.length)break;
+    p.sort((x,y)=>{const dx=x>=r.cur?x-r.cur:(r.cur-x)+1000,dy=y>=r.cur?y-r.cur:(r.cur-y)+1000;return dx-dy});
+    idx=[p[0]];
+    for(let k=1;k<p.length&&idx.length+1<=cap(idx.concat([p[k]]))&&p[k]===idx[idx.length-1]+1;k++)idx.push(p[k])}
+   go(idx,!man)}};
+ return {r,pump,go,
+  run:i=>{const s=get()[i];if(!s||!s.up||s.st==='busy')return;
+   s.st='';s.err='';s.cool=false;r.stop=false;r.coolUntil=0;r.pri.unshift([i]);notify();pump()},
+  retryAll:()=>{r.coolUntil=0;const f=[];get().forEach((s,i)=>{if(s.up&&s.st==='err'){s.st='';s.err='';s.cool=false;f.push(i)}});for(let k=0;k<f.length;k+=BS)r.pri.push(f.slice(k,k+BS));r.stop=false;notify();pump()},
+  reset:()=>{r.gen++;r.stop=false;r.pri=[]},setCur:c=>{r.cur=c},
+  stats:()=>{const u=get().filter(s=>s.up);return{total:u.length,done:u.filter(s=>s.st==='done').length,busy:u.filter(s=>s.st==='busy').length,err:u.filter(s=>s.st==='err').length}}}}
+/*ENGINE-END*/
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const thumb=src=>new Promise(ok=>{const im=new Image();im.onload=()=>{const k=Math.min(1,720/im.width),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);ok(c.toDataURL('image/jpeg',0.7))};im.onerror=()=>ok(null);im.src=src});
+const saveFile=async(name,text,type)=>{const blob=new Blob([text],{type:type+';charset=utf-8'});
+ if(hasAI()){const d=await window.claude.use('downloads');if(d){await d.save({filename:name,data:blob});return}}
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
+const copyText=async t=>{
+ try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(t);return true}}catch(_){}
+ try{const ta=document.createElement('textarea');ta.value=t;ta.style.cssText='position:fixed;left:-9999px';document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');ta.remove();return Boolean(ok)}catch(_){return false}
+};
+const buildNotes=async S=>{
+ const th=await Promise.all(S.map(s=>s.img?thumb(s.img):null));
+ const li=a=>'<ul>'+a.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';
+ let h='',m='# 易讀 EasyRead 雙語筆記\n\n匯出時間：'+new Date().toLocaleString('zh-TW')+'\n\n';
+ S.forEach((s,i)=>{const n=i+1,en=(s.b||[]).map(x=>x[0]).filter(t=>t&&t[0]!=='('),zh=cleanZh(s.up?(s.zb||[]):(s.b||[]).map(x=>x[1]).filter(Boolean));
+  const L=th[i]?'<img class="bg" src="'+th[i]+'">':'<div class="zh"><b>'+esc(s.t[0])+'</b>'+li(en)+'</div>';
+  h+='<div class="row"><div class="card" style="aspect-ratio:'+(s.ar||4/3)+'">'+L+'</div><div class="card"><div class="zh"><b>'+n+'. '+esc(s.t[1])+'</b>'+(zh.length?li(zh):'<p>（尚未翻譯）</p>')+'</div></div></div>';
+  m+='## 第 '+n+' 張：'+s.t[1]+'\n\n**中文翻譯**\n\n'+(zh.length?zh.map(x=>'- '+x+'\n').join(''):'（尚未翻譯）\n')+'\n'});
+ const css='body{font-family:-apple-system,"PingFang TC","Noto Sans TC",sans-serif;max-width:1000px;margin:auto;padding:16px;background:#F6F3EC;color:#1F2A37}h1{color:#1F3A5F;font-size:20px}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0 0 16px}.card{background:#fff;border:1px solid #E2DCCD;border-radius:10px;overflow:hidden;padding:12px}.bg{width:100%;height:100%;object-fit:contain;display:block}';
+ return{html:'<!doctype html><meta charset="utf-8"><title>易讀雙語筆記</title><style>'+css+'</style><h1>易讀 EasyRead 雙語筆記</h1>'+h,md:m};
+};
+  const Card=({s,i,mode,onAsk,onRetry,onPaste})=>{
+ const [ans,setAns]=useState(null),[ask,setAsk]=useState(''),[qa,setQa]=useState([]),[busy,setBusy]=useState(false),[edit,setEdit]=useState(false),[draft,setDraft]=useState(s.paste||'');
+ useEffect(()=>{setAns(null);setQa([]);setEdit(false);setDraft(s.paste||'')},[i,s.img]);
+ const en=(s.b||[]).map(x=>x[0]).filter(t=>t&&t[0]!=='(');
+ const rawZh=(s.up?(s.zb||[]):(s.b||[]).map(x=>x[1]).filter(Boolean));
+ const zh=cleanZh(rawZh);
+ const runAsk=async ev=>{ev.preventDefault();const q=ask.trim();if(!q||busy)return;setBusy(true);
+  try{const ctx='投影片標題：'+(s.t?s.t[1]+' ('+s.t[0]+')':'')+'\n重點：'+(zh.join('；')||en.join('；')||'無文字');
+   const out=await callWorker('ask','你是親切的大學助教，請用繁體中文簡潔回答學生問題（約 3～5 句）：'+q+'\n\n'+ctx,'');
+   const txt=typeof out==='string'?out:(out&&(out.answer||out.text||out.__raw||JSON.stringify(out)))||'';
+   setQa(p=>[...p,{q,a:txt.trim()}]);setAsk('');}
+  catch(e){setQa(p=>[...p,{q,a:'⚠ '+errMsg(e)}])}
+  finally{setBusy(false)}};
+ return html`<div class="bg-white border border-[#E2DCCD] rounded-2xl p-4 shadow-sm space-y-3">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
+   <div>
+    <div class="text-xs text-[#6B7280]">第 ${i+1} 頁 · ${s.t&&s.t[0]||''}</div>
+    <h3 class="text-base font-bold text-[#1F3A5F]">${s.t&&s.t[1]||'未命名投影片'}</h3>
+   </div>
+   <div class="flex items-center gap-2">
+    ${s.up&&html`<button onClick=${()=>onRetry(i)} class="px-2.5 py-1 text-xs rounded-lg border border-[#CFDCD3] bg-[#F6F3EC] hover:bg-[#E8EFEA] text-[#1F3A5F]">${s.st==='busy'?'翻譯中…':'重新翻譯'}</button>`}
+    ${s.up&&html`<button onClick=${()=>{setDraft(s.paste||'');setEdit(v=>!v)}} class="px-2.5 py-1 text-xs rounded-lg border border-[#E2DCCD] bg-white hover:bg-[#F6F3EC] text-[#374151]">${edit?'取消貼文':'貼上本頁原文'}</button>`}
+   </div>
+  </div>
+  ${edit&&html`<div class="bg-[#FAF8F3] border border-[#E2DCCD] rounded-xl p-3 space-y-2">
+   <div class="text-xs text-[#6B7280]">若原檔為掃描圖或辨識不清，可直接貼上本頁原文後按「儲存並翻譯」：</div>
+   <textarea rows="4" value=${draft} onInput=${e=>setDraft(e.target.value)} class="w-full rounded-lg border border-[#D1D5DB] p-2 text-sm bg-white"></textarea>
+   <div class="flex justify-end gap-2">
+    <button onClick=${()=>{onPaste(i,draft);setEdit(false)}} class="px-3 py-1.5 text-xs rounded-lg bg-[#1F3A5F] text-white font-medium">儲存並翻譯</button>
+   </div>
+  </div>`}
+  ${s.st==='busy'&&html`<div class="text-xs px-3 py-2 rounded-lg bg-[#E8EFEA] text-[#1F3A5F]">⏳ 正在生成繁體中文譯文${s.cd?'（冷卻排隊中）':s.rt?'（重試 '+s.rt+'）':''}…</div>`}
+  ${s.st==='err'&&s.err&&html`<div class="text-xs px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700">${s.err}</div>`}
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+   <div class="bg-[#FAF8F3] border border-[#EFECE4] rounded-xl p-3 space-y-2">
+    <div class="text-xs font-semibold text-[#6B7280]">原文／簡報畫面</div>
+    ${s.img&&html`<img src=${s.img} alt="" class="w-full max-h-80 object-contain rounded-lg bg-white border border-[#E2DCCD]"/>`}
+    ${en.length>0&&html`<ul class="list-disc pl-5 text-sm text-[#374151] space-y-1">${en.map((x,k)=>html`<li key=${k}>${x}</li>`)}</ul>`}
+    ${!s.img&&!en.length&&html`<p class="text-xs text-[#6B7280]">此頁無擷取文字，可點「貼上本頁原文」。</p>`}
+   </div>
+   <div class="bg-[#F9FBF9] border border-[#DCE6DF] rounded-xl p-3 space-y-3">
+    <div class="text-xs font-semibold text-[#1F3A5F]">繁體中文譯文與重點</div>
+    ${zh.length>0?html`<ul class="list-disc pl-5 text-sm text-[#1F2A37] space-y-1.5">${zh.map((x,k)=>html`<li key=${k}>${x}</li>`)}</ul>`
+      :html`<p class="text-sm text-[#6B7280]">${s.sum||'尚未產生中文譯文，請點「重新翻譯」或「貼上本頁原文」。'}</p>`}
+    ${Array.isArray(s.pts)&&s.pts.length>0&&html`<div class="pt-2 border-t border-[#E5ECE7]">
+     <div class="text-xs font-semibold text-[#1F3A5F] mb-1">💡 考前白話重點</div>
+     <ul class="list-disc pl-5 text-xs text-[#374151] space-y-1">${s.pts.map((p,k)=>html`<li key=${k}>${p}</li>`)}</ul>
+    </div>`}
+    ${Array.isArray(s.terms)&&s.terms.length>0&&html`<div class="pt-2 border-t border-[#E5ECE7]">
+     <div class="text-xs font-semibold text-[#1F3A5F] mb-1">📘 關鍵名詞</div>
+     <div class="space-y-1.5">${s.terms.map((t,k)=>html`<div key=${k} class="text-xs bg-white rounded-lg p-2 border border-[#E5ECE7]"><span class="font-bold text-[#1F3A5F]">${t.zh||''}</span> ${t.en?'('+t.en+')':''}：${t.def||''}</div>`)}</div>
+    </div>`}
+    ${s.q&&s.q.q&&Array.isArray(s.q.o)&&s.q.o.length>1&&html`<div class="pt-2 border-t border-[#E5ECE7] space-y-1.5">
+     <div class="text-xs font-semibold text-[#1F3A5F]">✍️ 本頁小測驗：${s.q.q}</div>
+     <div class="flex flex-wrap gap-1.5">${s.q.o.map((opt,idx)=>{
+      const picked=ans===idx;
+      const cls=picked?(idx===s.q.a?'bg-emerald-600 text-white border-emerald-600':'bg-rose-600 text-white border-rose-600'):'bg-white text-[#1F2A37] border-[#D1D5DB] hover:bg-[#F3F4F6]';
+      return html`<button key=${idx} onClick=${()=>setAns(idx)} class="px-2.5 py-1 text-xs rounded-lg border ${cls}">${opt}</button>`;
+     })}</div>
+     ${ans!==null&&html`<div class="text-xs p-2 rounded-lg ${ans===s.q.a?'bg-emerald-50 text-emerald-900':'bg-amber-50 text-amber-900'}">${ans===s.q.a?'答對了！':'再想想看。'}${s.q.e?' '+s.q.e:''}</div>`}
+    </div>`}
+   </div>
+  </div>
+  ${mode!=='readonly'&&html`<form onSubmit=${runAsk} class="pt-2 border-t border-[#EFECE4] flex flex-col sm:flex-row gap-2">
+   <input value=${ask} onInput=${e=>setAsk(e.target.value)} placeholder="對這頁有疑問嗎？問助教（每次 2 點，Pro 免扣）…" class="flex-1 rounded-xl border border-[#D1D5DB] px-3 py-2 text-sm focus:outline-none focus:border-[#1F3A5F]"/>
+   <button type="submit" disabled=${busy} class="px-4 py-2 rounded-xl bg-[#1F3A5F] text-white text-sm font-medium disabled:opacity-50">${busy?'思考中…':'問助教'}</button>
+  </form>`}
+  ${qa.length>0&&html`<div class="space-y-1.5">${qa.map((item,k)=>html`<div key=${k} class="text-xs bg-[#F6F3EC] rounded-xl p-2.5 space-y-1"><div class="font-semibold text-[#1F3A5F]">Q: ${item.q}</div><div class="text-[#374151] whitespace-pre-line">A: ${item.a}</div></div>`)}</div>`}
+ </div>`;
+};
+
+const AuthModal=({open,onClose,auth})=>{
+ const [email,setEmail]=useState(''),[pw,setPw]=useState(''),[isReg,setIsReg]=useState(false),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false);
+ if(!open)return null;
+ const submit=async ev=>{
+  ev.preventDefault();
+  if(!sb){setMsg('尚未設定 Supabase');return}
+  setBusy(true);setMsg('');
+  try{
+   if(isReg){
+    const {error}=await sb.auth.signUp({email:email.trim(),password:pw});
+    if(error)throw error;
+    setMsg('註冊成功！請到信箱點擊驗證連結後再登入。');
+   }else{
+    const {data,error}=await sb.auth.signInWithPassword({email:email.trim(),password:pw});
+    if(error)throw error;
+    AUTH.session=data.session;AUTH.user=data.user;
+    await AUTH.refreshUsage();
+    onClose();
+   }
+  }catch(e){setMsg(e.message||'登入失敗')}
+  finally{setBusy(false)}
+ };
+ const logout=async()=>{
+  setBusy(true);
+  try{if(sb)await sb.auth.signOut()}catch(_){}
+  AUTH.session=null;AUTH.user=null;AUTH.usage=null;AUTH.notify();
+  setBusy(false);onClose();
+ };
+ return html`<div class="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4 border border-[#E2DCCD]">
+   <div class="flex items-center justify-between">
+    <h2 class="text-lg font-bold text-[#1F3A5F]">${auth.user?'帳號與方案資訊':(isReg?'註冊易讀帳號':'登入易讀帳號')}</h2>
+    <button onClick=${onClose} class="text-sm text-[#6B7280] hover:text-black">✕</button>
+   </div>
+   ${auth.user?html`<div class="space-y-3 text-sm">
+    <div class="bg-[#F6F3EC] rounded-xl p-3 space-y-1">
+     <div><span class="text-[#6B7280]">帳號：</span><b>${auth.user.email}</b></div>
+     <div><span class="text-[#6B7280]">目前方案：</span><b>${(auth.usage&&auth.usage.plan_name)||auth.usage&&auth.usage.plan||'free'}</b></div>
+     <div><span class="text-[#6B7280]">剩餘頁數：</span><b>${auth.usage?auth.usage.remaining:'—'}</b> / ${auth.usage?auth.usage.limit:'—'} 頁</div>
+     <div><span class="text-[#6B7280]">加購／活動點數：</span><b>${auth.usage?auth.usage.extra_points:0} 點</b>（不過期）</div>
+    </div>
+    <div class="flex gap-2">
+     <button onClick=${()=>AUTH.refreshUsage()} class="flex-1 py-2 rounded-xl border border-[#D1D5DB] text-xs font-medium">重新同步額度</button>
+     <button onClick=${logout} disabled=${busy} class="flex-1 py-2 rounded-xl bg-rose-600 text-white text-xs font-medium">登出</button>
+    </div>
+   </div>`:html`<form onSubmit=${submit} class="space-y-3">
+    <input type="email" required value=${email} onInput=${e=>setEmail(e.target.value)} placeholder="輸入 Email" class="w-full rounded-xl border border-[#D1D5DB] px-3 py-2 text-sm"/>
+    <input type="password" required value=${pw} onInput=${e=>setPw(e.target.value)} placeholder="輸入密碼（至少 6 碼）" class="w-full rounded-xl border border-[#D1D5DB] px-3 py-2 text-sm"/>
+    ${msg&&html`<div class="text-xs text-rose-700 bg-rose-50 p-2.5 rounded-lg">${msg}</div>`}
+    <button type="submit" disabled=${busy} class="w-full py-2.5 rounded-xl bg-[#1F3A5F] text-white text-sm font-semibold">${busy?'處理中…':(isReg?'建立帳號':'登入')}</button>
+    <div class="text-center text-xs text-[#6B7280]">
+     <button type="button" onClick=${()=>{setIsReg(v=>!v);setMsg('')}} class="underline">${isReg?'已有帳號？改為登入':'還沒有帳號？點此註冊'}</button>
+    </div>
+   </form>`}
+  </div>
+ </div>`;
+};
+
+const PointsModal=({open,onClose,auth})=>{
+ if(!open)return null;
+ return html`<div class="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl max-w-lg w-full p-5 shadow-xl space-y-4 border border-[#E2DCCD]">
+   <div class="flex items-center justify-between">
+    <h2 class="text-lg font-bold text-[#1F3A5F]">💎 點數包方案與扣點規則</h2>
+    <button onClick=${onClose} class="text-sm text-[#6B7280] hover:text-black">✕</button>
+   </div>
+   <div class="text-xs bg-[#F6F3EC] rounded-xl p-3 text-[#374151]">
+    目前點數餘額：<b>${auth.usage?auth.usage.extra_points:0} 點</b>（永久有效、不會過期；訂閱方案頁數用完後自動改扣點數）。
+   </div>
+   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+    ${POINT_PACKS.map(pk=>html`<div key=${pk.id} class="border border-[#CFDCD3] rounded-xl p-3.5 bg-[#FAF8F3] flex flex-col justify-between space-y-2">
+     <div>
+      <div class="text-xs font-semibold text-[#7C9A8A]">${pk.name}</div>
+      <div class="text-xl font-bold text-[#1F3A5F]">${pk.points} 點 <span class="text-sm font-normal text-[#6B7280]">/ NT$${pk.price}</span></div>
+      <p class="text-xs text-[#374151] mt-1">${pk.desc}</p>
+     </div>
+     <div class="text-[11px] text-[#6B7280] pt-1 border-t border-[#E5E0D5]">付款／抽獎後由系統入帳至帳號</div>
+    </div>`)}
+   </div>
+   <div class="text-xs text-[#6B7280] space-y-1 bg-[#F9FAFB] p-3 rounded-xl border border-[#E5E7EB]">
+    <div>• <b>超額翻譯</b>：每頁 3～5 點（依檔案大小與圖片容量）</div>
+    <div>• <b>AI 問答</b>：2 點／次（Pro 免扣）</div>
+    <div>• <b>總結小測驗（約 10 題）</b>：10 點／次（Pro 免扣）</div>
+    <div>• <b>完整測驗（約 30 題）</b>：20 點／次（Pro 免扣）</div>
+    <div>• <b>匯出整份重點／雙語筆記</b>：30 點／次（Pro 免扣）</div>
+   </div>
+  </div>
+ </div>`;
+};
+
+const App=()=>{
+ const [auth,setAuth]=useState(()=>AUTH.snapshot());
+ useEffect(()=>AUTH.subscribe(setAuth),[]);
+ useEffect(()=>{AUTH.init()},[]);
+
+ const [,setTick]=useState(0);
+ const bump=()=>setTick(v=>v+1);
+ const [idx,setIdx]=useState(0);
+ const [view,setView]=useState('single'); // 預設「單格模式」
+ const [authOpen,setAuthOpen]=useState(false);
+ const [ptsOpen,setPtsOpen]=useState(false);
+ const [notice,setNotice]=useState('');
+ const [quizData,setQuizData]=useState(null);
+ const [quizAns,setQuizAns]=useState({});
+ const [summaryData,setSummaryData]=useState(null);
+ const [busyTool,setBusyTool]=useState('');
+
+ const engRef=useRef(null);
+ if(!engRef.current){
+  engRef.current=makeEngine(()=>SLIDES,bump,Object.assign({},ENGOPT,{
+   onQuota:msg=>{setNotice(msg);setPtsOpen(true)}
+  }));
+ }
+ useEffect(()=>{engRef.current.setCur(idx)},[idx]);
+
+ const runQuiz=async(count,mode)=>{
+  if(!auth.user){setAuthOpen(true);return}
+  setBusyTool(mode);setNotice('');
+  try{
+   const qs=await multiQuizJson(count,mode);
+   setQuizData({title:count>=30?'完整測驗（30題）':'總結小測驗（10題）',questions:qs});
+   setQuizAns({});
+   await AUTH.refreshUsage();
+  }catch(e){
+   setNotice(errMsg(e));
+   if(e&&(e.code==='quota_exceeded'||e.code==='points_exceeded'))setPtsOpen(true);
+  }finally{setBusyTool('')}
+ };
+
+ const runExport=async()=>{
+  if(!auth.user){setAuthOpen(true);return}
+  setBusyTool('export');setNotice('');
+  try{
+   const sum=await docSummaryJson('export_summary');
+   setSummaryData(sum);
+   const notes=await buildNotes(SLIDES);
+   await saveFile('EasyRead-雙語筆記.html',notes.html,'text/html');
+   await AUTH.refreshUsage();
+  }catch(e){
+   setNotice(errMsg(e));
+   if(e&&(e.code==='quota_exceeded'||e.code==='points_exceeded'))setPtsOpen(true);
+  }finally{setBusyTool('')}
+ };
+
+ const handleFiles=async ev=>{
+  const files=Array.from(ev.target.files||[]);
+  ev.target.value='';
+  if(!files.length)return;
+  if(!auth.user){setAuthOpen(true);return}
+  setNotice('');
+  try{
+   const pdfjs=await loadPdf();
+   const next=[];
+   for(const f of files){
+    if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
+     const buf=await f.arrayBuffer();
+     const doc=await pdfjs.getDocument({data:buf}).promise;
+     const total=Math.min(doc.numPages,80);
+     for(let p=1;p<=total;p++){
+      const pg=await doc.getPage(p);
+      const cells=await renderCells(pg,'auto');
+      const tc=await pg.getTextContent();
+      const txt=tc.items.map(it=>it.str).join(' ').trim();
+      const base={t:['Page '+p,'第 '+p+' 頁'],b:txt?[[txt,'']]:[],terms:[],pts:[],q:null,sum:'',up:true,st:'',err:'',zb:[],paste:txt};
+      pushCells(next,cells,p,total,base,txt);
+     }
+    }else if(f.type.startsWith('image/')){
+     const dataUrl=await shrink(f);
+     next.push({t:['Image','圖片'],b:[],terms:[],pts:[],q:null,sum:'',up:true,st:'',err:'',zb:[],img:dataUrl,paste:''});
+    }
+   }
+   if(next.length){
+    engRef.current.reset();
+    SLIDES=next;
+    setIdx(0);
+    bump();
+    engRef.current.pump();
+   }
+  }catch(e){setNotice('檔案讀取失敗：'+(e.message||e))}
+ };
+
+ const cur=SLIDES[idx]||SLIDES[0];
+
+ return html`<div class="min-h-screen flex flex-col">
+  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-[#E2DCCD] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+   <div class="flex items-center gap-2">
+    <span class="font-bold text-base text-[#1F3A5F]">📖 易讀 EasyRead</span>
+    <span class="hidden sm:inline text-xs px-2 py-0.5 rounded-full bg-[#E8EFEA] text-[#1F3A5F]">單格閱讀</span>
+   </div>
+   <div class="flex flex-wrap items-center gap-2 text-xs">
+    ${auth.user&&auth.usage&&html`<button onClick=${()=>setPtsOpen(true)} class="px-2.5 py-1.5 rounded-xl bg-[#F6F3EC] border border-[#E2DCCD] text-[#1F3A5F] font-medium">
+     頁數 ${auth.usage.remaining}/${auth.usage.limit} · 💎 ${auth.usage.extra_points||0} 點
+    </button>`}
+    <button onClick=${()=>setPtsOpen(true)} class="px-2.5 py-1.5 rounded-xl border border-[#CFDCD3] bg-[#E8EFEA] text-[#1F3A5F] font-medium">點數包</button>
+    <button onClick=${()=>setAuthOpen(true)} class="px-3 py-1.5 rounded-xl bg-[#1F3A5F] text-white font-medium">
+     ${auth.user?(auth.user.email.split('@')[0]):'登入 / 註冊'}
+    </button>
+   </div>
+  </header>
+
+  <main class="flex-1 max-w-5xl w-full mx-auto p-4 space-y-4">
+   ${notice&&html`<div class="bg-amber-50 border border-amber-300 text-amber-900 text-xs sm:text-sm rounded-xl p-3 flex items-center justify-between gap-2">
+    <span>${notice}</span>
+    <button onClick=${()=>setNotice('')} class="font-bold">✕</button>
+   </div>`}
+
+   <div class="bg-white border border-[#E2DCCD] rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+    <div class="flex flex-wrap items-center gap-2">
+     <label class="px-3 py-1.5 rounded-xl bg-[#1F3A5F] text-white text-xs sm:text-sm font-medium cursor-pointer hover:opacity-95">
+      上傳 PDF / 圖片
+      <input type="file" accept=".pdf,image/*" multiple onChange=${handleFiles} class="hidden"/>
+     </label>
+     <button onClick=${()=>runQuiz(10,'quiz_short')} disabled=${Boolean(busyTool)} class="px-3 py-1.5 rounded-xl border border-[#D1D5DB] bg-white hover:bg-[#F6F3EC] text-xs sm:text-sm">
+      ${busyTool==='quiz_short'?'出題中…':'小測驗（10點）'}
+     </button>
+     <button onClick=${()=>runQuiz(30,'quiz_full')} disabled=${Boolean(busyTool)} class="px-3 py-1.5 rounded-xl border border-[#D1D5DB] bg-white hover:bg-[#F6F3EC] text-xs sm:text-sm">
+      ${busyTool==='quiz_full'?'出題中…':'完整測驗（20點）'}
+     </button>
+     <button onClick=${runExport} disabled=${Boolean(busyTool)} class="px-3 py-1.5 rounded-xl border border-[#D1D5DB] bg-white hover:bg-[#F6F3EC] text-xs sm:text-sm">
+      ${busyTool==='export'?'匯出中…':'匯出重點（30點）'}
+     </button>
+    </div>
+    <div class="flex items-center gap-1.5 text-xs">
+     <button onClick=${()=>setView('single')} class="px-2.5 py-1 rounded-lg ${view==='single'?'bg-[#1F3A5F] text-white':'bg-[#F6F3EC] text-[#374151]'}">單格</button>
+     <button onClick=${()=>setView('all')} class="px-2.5 py-1 rounded-lg ${view==='all'?'bg-[#1F3A5F] text-white':'bg-[#F6F3EC] text-[#374151]'}">全部（${SLIDES.length}）</button>
+    </div>
+   </div>
+
+   ${summaryData&&(summaryData.overview||(summaryData.points&&summaryData.points.length))&&html`<div class="bg-white border border-[#CFDCD3] rounded-2xl p-4 space-y-2 shadow-sm">
+    <div class="flex items-center justify-between">
+     <h2 class="font-bold text-[#1F3A5F]">📌 整份講義重點總覽</h2>
+     <button onClick=${()=>setSummaryData(null)} class="text-xs text-[#6B7280]">收合</button>
+    </div>
+    ${summaryData.overview&&html`<p class="text-sm text-[#1F2A37]">${summaryData.overview}</p>`}
+    ${Array.isArray(summaryData.points)&&summaryData.points.length>0&&html`<ul class="list-disc pl-5 text-sm text-[#374151] space-y-1">${summaryData.points.map((p,k)=>html`<li key=${k}>${p}</li>`)}</ul>`}
+   </div>`}
+
+   ${quizData&&Array.isArray(quizData.questions)&&quizData.questions.length>0&&html`<div class="bg-white border border-[#E2DCCD] rounded-2xl p-4 space-y-3 shadow-sm">
+    <div class="flex items-center justify-between">
+     <h2 class="font-bold text-[#1F3A5F]">📝 ${quizData.title}</h2>
+     <button onClick=${()=>setQuizData(null)} class="text-xs text-[#6B7280]">關閉</button>
+    </div>
+    <div class="space-y-3">${quizData.questions.map((q,qi)=>html`<div key=${qi} class="p-3 rounded-xl bg-[#FAF8F3] border border-[#EFECE4] space-y-1.5">
+     <div class="text-sm font-semibold text-[#1F2A37]">${qi+1}. ${q.q}</div>
+     <div class="flex flex-wrap gap-1.5">${q.o.map((opt,oi)=>{
+      const picked=quizAns[qi]===oi;
+      const cls=picked?(oi===q.a?'bg-emerald-600 text-white border-emerald-600':'bg-rose-600 text-white border-rose-600'):'bg-white text-[#1F2A37] border-[#D1D5DB]';
+      return html`<button key=${oi} onClick=${()=>setQuizAns(prev=>Object.assign({},prev,{[qi]:oi}))} class="px-2.5 py-1 text-xs rounded-lg border ${cls}">${opt}</button>`;
+     })}</div>
+     ${quizAns[qi]!==undefined&&html`<div class="text-xs ${quizAns[qi]===q.a?'text-emerald-800':'text-amber-800'}">${quizAns[qi]===q.a?'✓ 正確':'✗ 再試試'} ${q.e||''}</div>`}
+    </div>`)}</div>
+   </div>`}
+
+   ${view==='single'?html`<div class="space-y-3">
+    <${Card} s=${cur} i=${idx} mode="single"
+     onRetry=${i=>{if(!auth.user){setAuthOpen(true);return}engRef.current.run(i)}}
+     onPaste=${(i,txt)=>{if(!auth.user){setAuthOpen(true);return}SLIDES[i].paste=txt;SLIDES[i].b=txt?[[txt,'']]:[];engRef.current.run(i)}}
+    />
+    <div class="flex items-center justify-between bg-white border border-[#E2DCCD] rounded-xl px-4 py-2.5">
+     <button disabled=${idx<=0} onClick=${()=>setIdx(i=>Math.max(0,i-1))} class="px-3 py-1.5 rounded-lg border border-[#D1D5DB] text-xs sm:text-sm disabled:opacity-40">← 上一頁</button>
+     <span class="text-xs sm:text-sm font-medium text-[#1F3A5F]">第 ${idx+1} / ${SLIDES.length} 頁</span>
+     <button disabled=${idx>=SLIDES.length-1} onClick=${()=>setIdx(i=>Math.min(SLIDES.length-1,i+1))} class="px-3 py-1.5 rounded-lg border border-[#D1D5DB] text-xs sm:text-sm disabled:opacity-40">下一頁 →</button>
+    </div>
+   </div>`:html`<div class="space-y-4">${SLIDES.map((s,i)=>html`<${Card} key=${i} s=${s} i=${i} mode="all"
+    onRetry=${k=>{if(!auth.user){setAuthOpen(true);return}engRef.current.run(k)}}
+    onPaste=${(k,txt)=>{if(!auth.user){setAuthOpen(true);return}SLIDES[k].paste=txt;SLIDES[k].b=txt?[[txt,'']]:[];engRef.current.run(k)}}
+   />`)}</div>`}
+  </main>
+
+  <${AuthModal} open=${authOpen} onClose=${()=>setAuthOpen(false)} auth=${auth}/>
+  <${PointsModal} open=${ptsOpen} onClose=${()=>setPtsOpen(false)} auth=${auth}/>
+ </div>`;
+};
+
+const rootEl=document.getElementById('root');
+if(rootEl){
+ ReactDOM.createRoot(rootEl).render(html`<${App}/>`);
+}
+</script>
+</body>
+</html>
